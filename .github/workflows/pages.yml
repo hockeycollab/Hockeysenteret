@@ -1,15 +1,17 @@
-name: Publiser på GitHub Pages
+name: Oppdater og publiser
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: "17 4,13 * * *"   # ca. kl. 05/14 norsk vintertid, 06/15 sommertid
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -18,9 +20,20 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - name: Hent nye data
+        if: github.event_name != 'push'
+        run: |
+          python3 -I src/update.py src/template.html index.html
+          python3 -I tools/add_pwa.py index.html
+      - name: Lagre nye data i repoet
+        if: github.event_name != 'push'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html
+          git diff --cached --quiet || git commit -m "Automatisk oppdatering"
+          git push
       - uses: actions/configure-pages@v5
-        with:
-          enablement: true
       - uses: actions/upload-pages-artifact@v3
         with:
           path: .
