@@ -151,6 +151,87 @@ def mp_players(today):
     return dict(skaters=P, goalies=G)
 
 
+def fix_names(mp, teams):
+    """MoneyPuck mangler bokstaver som ü, é og ä. Riktige navn hentes fra NHL-troppene."""
+    names = {}
+    for t in teams:
+        try:
+            r = get(f"https://api-web.nhle.com/v1/roster/{t['a']}/current")
+        except Exception as e:
+            print("Tropp feilet:", t["a"], e)
+            continue
+        for grp in ("forwards", "defensemen", "goalies"):
+            for x in r.get(grp, []):
+                names[str(x["id"])] = f"{x['firstName']['default']} {x['lastName']['default']}"
+    for k in ("skaters", "goalies"):  # spillere utenfor troppene (f.eks. sendt ned): hent fra spillersiden
+        for x in mp.get(k, []):
+            if str(x["id"]) not in names:
+                try:
+                    r = get(f"https://api-web.nhle.com/v1/player/{x['id']}/landing")
+                    names[str(x["id"])] = f"{r['firstName']['default']} {r['lastName']['default']}"
+                except Exception:
+                    pass
+    n = 0
+    for k in ("skaters", "goalies"):
+        for x in mp.get(k, []):
+            nm = names.get(str(x["id"]))
+            if nm and nm != x["n"]:
+                x["n"] = nm
+                n += 1
+    return n
+
+
+# ---------- PuckPedia: lenker til kontraktssider ----------
+# PuckPedia stenger ute automatisk henting, så appen lenker bare til sidene. Adressene følger navnet;
+# unntakene under er kontrollert mot PuckPedias åpne sidekart 20. desember 2026.
+PP_SLUG = {
+    8481557: "matthew-boldy", 8482116: "tim-stuetzle", 8478483: "mitchell-marner", 8482078: "Lucas-Raymond",
+    8478493: "joel-erikssonek", 8482665: "matthew-beniers", 8482175: "john-jason-peterka", 8478438: "thomas-novak",
+    8485414: "benjamin-kindel", 8482157: "william-cuylle", 8482713: "matthew-samoskevich", 8480426: "charleedouard-dastous",
+    8480064: "joshua-norris", 8480448: "parker--kelly", 8483500: "noah-stlund", 8481582: "nicholas-robertson",
+    8482245: "artyom-zub", 8485512: "timmy-washe", 8482768: "fyodor-svechkov", 8478136: "jacob-middleton",
+    8481030: "john-st-ivany", 8482475: "yegor-chinakhov", 8478840: "william-borgen", 8481546: "cameron-york",
+    8481716: "dimitri-voronkov", 8481719: "maxwell-crozier", 8481708: "zachary-jones", 8480246: "nicklaus-perbix",
+    8482655: "janis-jerome-moser", 8483481: "cameron-lund", 8475690: "christopher-tanev", 8477845: "trevor-vanriemsdyk",
+    8482691: "aatu-raty", 8484987: "anton-silayev", 8481720: "nicholas-abruzzese", 8480259: "benjamin-jones",
+    8482929: "emil-martinsen-lilleberg", 8484392: "felix-unger-sorum", 8483512: "matthew-savoie", 8483436: "artyom-duda",
+    8479423: "alexander-nylander", 8482076: "nicolas-daws", 8482949: "arseni-sergeyev", 8483668: "niklas-kokko",
+    8478916: "joel-daccord", 8483526: None,  # Danil Zhilkin: ingen sikker side funnet
+}
+
+
+def pp_slug(pid, name):
+    pid = int(pid)
+    if pid in PP_SLUG:
+        return PP_SLUG[pid]
+    import unicodedata
+    n = name.replace("ø", "o").replace("Ø", "O").replace("æ", "ae").replace("ß", "ss")
+    n = "".join(c for c in unicodedata.normalize("NFD", n) if not unicodedata.combining(c)).lower()
+    return re.sub(r"[^a-z0-9]+", "-", re.sub(r"[.'’]", "", n)).strip("-")
+
+
+def add_pp(mp):
+    for k in ("skaters", "goalies"):
+        for x in mp.get(k, []):
+            s = pp_slug(x["id"], x["n"])
+            if s:
+                x["pp"] = s
+
+
+# Kontrakter for nordmennene. Lagt inn for hånd 20. desember 2026 fra PuckPedia, kontrollert mot Spotrac,
+# CapWages og nyhetssaker. Oppdateres bare når brukeren ber om det. Beløp i amerikanske dollar.
+NOR_CONTRACT = {
+    8475692: dict(cap=1000000, season=1000000, term="1 år (2026/27)", ends="Sommeren 2027", status="Fri agent uten begrensninger (UFA)",
+                  note="Signert med Los Angeles 1. juli 2026. Kontrakten har bonuser i tillegg; beløpene er ikke bekreftet."),
+    8482929: dict(cap=800000, season=850000, term="2 år (2025/26–2026/27)", ends="Sommeren 2027", status="Begrenset fri agent (RFA)",
+                  note="Forlengelse signert med Tampa Bay i juli 2024."),
+    8484859: dict(cap=941667, season=None, term="3 år, rookiekontrakt (2026/27–2028/29)", ends="Sommeren 2029", status="Begrenset fri agent (RFA)",
+                  note="Signert med Anaheim i juli 2024. Kontrakten ble skjøvet to sesonger fordi han spilte for få NHL-kamper."),
+    8484794: dict(cap=953750, season=None, term="3 år, rookiekontrakt (til og med 2027/28)", ends="Sommeren 2028", status="Begrenset fri agent (RFA)",
+                  note="Signert med Detroit 11. juli 2024. Kontrakten ble skjøvet én sesong."),
+}
+
+
 # ---------- Nordmenn i NHL (utvalg bestemt av brukeren) ----------
 NOR_NHL = [8475692, 8482929, 8484859, 8484794]  # Zuccarello, Lilleberg, Solberg, Brandsegg-Nygård
 TEAM_SOCIAL = {  # lagenes offisielle kontoer: NHL.com-sti, Instagram, X, Facebook
@@ -193,6 +274,7 @@ def nor_nhl(mp):
         dr = d.get("draftDetails") or {}
         soc = TEAM_SOCIAL.get(team)
         links = [("NHL.com-profil", f"https://www.nhl.com/player/{d.get('playerSlug') or pid}"),
+                 ("Kontrakt på PuckPedia", f"https://puckpedia.com/player/{pp_slug(pid, name)}"),
                  ("Nyheter (Google Nyheter)", f"https://news.google.com/search?q={quote(chr(34) + name + chr(34))}&hl=no&gl=NO&ceid=NO:no"),
                  ("Elite Prospects", f"https://www.eliteprospects.com/search/player?q={quote(name)}")]
         if soc:
@@ -207,7 +289,7 @@ def nor_nhl(mp):
                         toi=m.get("toi"), hit=m.get("hit"), blk=m.get("blk"), xg=m.get("xg"), oxg=m.get("oxg"), gs=m.get("gs"),
                         last5=[dict(d=x.get("gameDate"), o=x.get("opponentAbbrev"), h=x.get("homeRoadFlag"), g=x.get("goals", 0), a=x.get("assists", 0),
                                     pm=x.get("plusMinus", 0), s=x.get("shots", 0), toi=x.get("toi")) for x in (d.get("last5Games") or [])],
-                        links=links, social=[dict(d=a, s=b, t=c, u=u) for a, b, c, u in SOCIAL_POSTS.get(pid, [])]))
+                        links=links, contract=NOR_CONTRACT.get(pid), social=[dict(d=a, s=b, t=c, u=u) for a, b, c, u in SOCIAL_POSTS.get(pid, [])]))
     return out
 
 
@@ -361,6 +443,8 @@ def main():
     d["nhl"] = nhl(now.date())
     try:
         d["nhl"]["mp"] = mp_players(now.date())
+        print("Navn rettet fra NHL-troppene:", fix_names(d["nhl"]["mp"], d["nhl"]["teams"]))
+        add_pp(d["nhl"]["mp"])
     except Exception as e:
         print("MoneyPuck-spillere feilet:", e)
     d["nhl"]["nor"] = nor_nhl(d["nhl"].get("mp"))
